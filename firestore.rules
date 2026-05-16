@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function getUserId() { return request.auth.uid; }
+    function isOwner(userId) { return getUserId() == userId; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // --- User Profile ---
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'plan', 'tokens', 'createdAt']) &&
+               data.keys().size() == 5 &&
+               data.uid == getUserId() &&
+               data.email is string &&
+               data.plan in ['free', 'pro', 'enterprise'] &&
+               data.tokens is number &&
+               data.createdAt is timestamp;
+      }
+
+      allow get: if isSignedIn() && isOwner(userId);
+      allow create: if isSignedIn() && isOwner(userId) && isValidUser(incoming()) && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isOwner(userId) && isValidUser(incoming()) &&
+                     incoming().uid == existing().uid &&
+                     incoming().createdAt == existing().createdAt &&
+                     (
+                       // Plan change only allowed via system/logic (placeholder for real logic)
+                       incoming().diff(existing()).affectedKeys().hasOnly(['tokens', 'plan', 'email'])
+                     );
+    }
+
+    // --- Projects ---
+    match /projects/{projectId} {
+      function isValidProject(data) {
+        return data.keys().hasAll(['id', 'ownerId', 'name', 'description', 'techStack', 'status', 'complexity', 'createdAt', 'updatedAt']) &&
+               data.keys().size() == 9 &&
+               data.id == projectId &&
+               data.ownerId == getUserId() &&
+               data.name is string && data.name.size() <= 100 &&
+               data.techStack in ['flutter', 'react-native', 'android-native'] &&
+               data.status in ['draft', 'building', 'completed', 'failed'] &&
+               data.complexity in ['low', 'medium', 'high'] &&
+               data.createdAt is timestamp &&
+               data.updatedAt is timestamp;
+      }
+
+      allow list: if isSignedIn() && resource.data.ownerId == getUserId();
+      allow get: if isSignedIn() && resource.data.ownerId == getUserId();
+      allow create: if isSignedIn() && isValidId(projectId) && isValidProject(incoming()) && 
+                    incoming().ownerId == getUserId() && 
+                    incoming().createdAt == request.time && 
+                    incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isOwner(existing().ownerId) && isValidProject(incoming()) &&
+                     incoming().ownerId == existing().ownerId &&
+                     incoming().createdAt == existing().createdAt &&
+                     incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isOwner(existing().ownerId);
+    }
+  }
+}
